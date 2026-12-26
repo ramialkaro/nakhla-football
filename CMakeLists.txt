@@ -10,7 +10,8 @@ find_package(raylib QUIET)
 if(NOT raylib_FOUND)
   include(FetchContent)
   set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-  FetchContent_Declare(raylib GIT_REPOSITORY https://github.com/raysan5/raylib.git GIT_TAG 6.0 GIT_SHALLOW TRUE)
+  # A plain download, so players who took the ZIP do not need Git.
+  FetchContent_Declare(raylib URL https://github.com/raysan5/raylib/archive/refs/tags/6.2.tar.gz)
   FetchContent_MakeAvailable(raylib)
 endif()
 

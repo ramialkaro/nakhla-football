@@ -3,17 +3,24 @@
 #include "raymath.h"
 #include "rlgl.h"
 #include "sim.h"
-#include <cstring>
+#include <string>
+#include <utility>
 
 // The game is drawn small and then enlarged: that gives the chunky late-90s pixels.
-constexpr int kW = 480, kH = 270;
+static int kW = 480, kH = 270; // --tall swaps them for vertical video
 constexpr float kPx = 16; // pitch texture pixels per metre
 constexpr float kMargin = 8;
 
 const Color kNight{24, 22, 58, 255}, kSand{240, 205, 140, 255}, kOrange{238, 112, 40, 255},
     kNavy{30, 38, 92, 255}, kSkin{176, 116, 78, 255}, kTeal{28, 150, 140, 255}, kCream{250, 240, 216, 255};
 
-struct Art { RenderTexture2D pitch, boards; Texture2D crowd; Model ground; };
+// The stadium is a stack of layers. Press L in the game to build it up one by one.
+enum Layer { GRASS = 1, LINES, GOALS, STANDS, LIGHTS, PLAYER, BALL };
+const char* kLayerNames[] = {"", "1 GRASS", "2 LINES", "3 GOALS AND FLAGS", "4 STANDS AND CROWD", "5 PALMS AND LIGHTS", "6 PLAYER", "7 BALL"};
+
+constexpr float kLayerTime = 1.25f; // seconds per layer in the film
+
+struct Art { RenderTexture2D grass, pitch, boards; Texture2D crowd; Model bare, ground; };
 
 static Model texturedPlane(float w, float d, Texture2D t) {
     Model m = LoadModelFromMesh(GenMeshPlane(w, d, 1, 1));
@@ -25,10 +32,11 @@ static Art makeArt() {
     Art a{};
     const float L = sim::kHalfLength, W = sim::kHalfWidth;
     const int tw = int((L + kMargin) * 2 * kPx), th = int((W + kMargin) * 2 * kPx);
-    a.pitch = LoadRenderTexture(tw, th);
     auto X = [&](float x) { return (x + L + kMargin) * kPx; };
     auto Z = [&](float z) { return (z + W + kMargin) * kPx; };
-    BeginTextureMode(a.pitch);
+    auto paint = [&](bool lines) {
+    RenderTexture2D tex = LoadRenderTexture(tw, th);
+    BeginTextureMode(tex);
     ClearBackground({46, 104, 66, 255});
     // Diamond mowing pattern.
     for (int i = -20; i <= 20; i++)
@@ -38,6 +46,7 @@ static Art makeArt() {
             if (std::fabs(i * 5.25f) < L + 3 && std::fabs(j * 5.25f) < W + 3)
                 DrawPoly(c, 4, 5.25f * kPx, 0, i % 2 ? Color{58, 126, 76, 255} : Color{44, 104, 66, 255});
         }
+    if (lines) {
     const float t = 0.2f * kPx;
     const Color line = kCream;
     auto box = [&](float x0, float z0, float x1, float z1) {
@@ -55,9 +64,15 @@ static Art makeArt() {
         float mid = s > 0 ? 180.0f : 0.0f;
         DrawRing({X(g - s * 11), Z(0)}, 9.15f * kPx - t, 9.15f * kPx, mid - 53, mid + 53, 48, line);
     }
+    }
     EndTextureMode();
-    GenTextureMipmaps(&a.pitch.texture);
-    SetTextureFilter(a.pitch.texture, TEXTURE_FILTER_TRILINEAR);
+    GenTextureMipmaps(&tex.texture);
+    SetTextureFilter(tex.texture, TEXTURE_FILTER_TRILINEAR);
+    return tex;
+    };
+    a.grass = paint(false);
+    a.pitch = paint(true);
+    a.bare = texturedPlane((L + kMargin) * 2, (W + kMargin) * 2, a.grass.texture);
     a.ground = texturedPlane((L + kMargin) * 2, (W + kMargin) * 2, a.pitch.texture);
 
     // Boards round the pitch: our own words, no real brands.
@@ -70,6 +85,8 @@ static Art makeArt() {
         DrawText(words[i], i * 128 + 64 - MeasureText(words[i], 20) / 2, 7, 20, kCream);
     }
     EndTextureMode();
+    GenTextureMipmaps(&a.boards.texture); // keeps the words readable from far away
+    SetTextureFilter(a.boards.texture, TEXTURE_FILTER_TRILINEAR);
     SetTextureWrap(a.boards.texture, TEXTURE_WRAP_REPEAT);
 
     // Crowd: one coloured dot pair (head and shirt) per seat.
@@ -133,9 +150,10 @@ static void drawGoal(float s) {
     }
 }
 
-static void drawStadium(const Art& a) {
+static void drawStadium(const Art& a, int layers) {
     const float L = sim::kHalfLength + kMargin, W = sim::kHalfWidth + kMargin;
-    DrawModel(a.ground, {0, 0, 0}, 1, WHITE);
+    DrawModel(layers >= LINES ? a.ground : a.bare, {0, 0, 0}, 1, WHITE);
+    if (layers >= STANDS) {
     const float bz = -W + 2, bx = L - 2;
     quad(a.boards.texture, {-bx, 1.8f, bz}, {-bx, 0, bz}, {bx, 0, bz}, {bx, 1.8f, bz}, 3, 1, 0);
     quad(a.boards.texture, {-bx, 1.8f, W}, {-bx, 0, W}, {-bx, 0, bz}, {-bx, 1.8f, bz}, 2, 1, 0);
@@ -146,11 +164,15 @@ static void drawStadium(const Art& a) {
     quad(a.crowd, {-L, 19, -W - 25}, {-L, 11, -W - 14}, {L, 11, -W - 14}, {L, 19, -W - 25}, 5, 0, 1);
     for (float s : {-1.0f, 1.0f})
         quad(a.crowd, {s * (L + 13), 9, W}, {s * L, 1.5f, W}, {s * L, 1.5f, -W}, {s * (L + 13), 9, -W}, 3, 0, 1);
-    for (int i = -4; i <= 4; i++) drawPalm(i * 15.0f, -W - 30, 24 + float((i * i) % 3) * 1.5f);
+    }
+    if (layers >= LIGHTS) for (int i = -4; i <= 4; i++) drawPalm(i * 15.0f, -W - 30, 24 + float((i * i) % 3) * 1.5f);
     for (float s : {-1.0f, 1.0f}) {
+        if (layers >= LIGHTS) {
+            DrawCylinderEx({s * (L + 4), 0, -W - 16}, {s * (L + 4), 32, -W - 16}, 0.7f, 0.5f, 6, {92, 92, 124, 255});
+            DrawCube({s * (L + 4), 33, -W - 15.5f}, 8, 4, 1, {255, 246, 206, 255});
+        }
+        if (layers < GOALS) continue;
         drawGoal(s);
-        DrawCylinderEx({s * (L + 4), 0, -W - 16}, {s * (L + 4), 32, -W - 16}, 0.7f, 0.5f, 6, {92, 92, 124, 255});
-        DrawCube({s * (L + 4), 33, -W - 15.5f}, 8, 4, 1, {255, 246, 206, 255});
         for (float z : {-1.0f, 1.0f}) {
             Vector3 f{s * sim::kHalfLength, 0, z * sim::kHalfWidth};
             DrawCylinderEx(f, {f.x, 1.5f, f.z}, 0.05f, 0.05f, 5, kCream);
@@ -246,29 +268,43 @@ static sim::Input demoInput(float t) {
 }
 
 int main(int argc, char** argv) {
-    // nakhla --demo <folder>: plays the fixed run, saves pictures and quits.
-    // nakhla --record <folder>: the same run, but saves every frame for a video.
-    const bool record = argc == 3 && std::strcmp(argv[1], "--record") == 0;
-    const bool demo = record || (argc == 3 && std::strcmp(argv[1], "--demo") == 0);
+    // --demo <folder>    plays a fixed run, saves five pictures and quits
+    // --record <folder>  the same run, but saves every frame for a video
+    // --layers           with --record: films the stadium being built up instead of the run
+    // --tall             vertical 9:16 picture for Shorts, TikTok and Reels
+    bool record = false, demo = false, film = false, tall = false;
+    const char* out = "";
+    for (int i = 1; i < argc; i++) {
+        const std::string a = argv[i];
+        if ((a == "--demo" || a == "--record") && i + 1 < argc) { demo = true; record = a == "--record"; out = argv[++i]; }
+        else if (a == "--layers") film = true;
+        else if (a == "--tall") tall = true;
+    }
+    film = film && record;
+    if (tall) std::swap(kW, kH);
     SetTraceLogLevel(LOG_WARNING);
     SetConfigFlags(demo ? FLAG_WINDOW_HIDDEN : (FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT));
-    InitWindow(1280, 720, "Nakhla Football");
+    InitWindow(tall ? 450 : 1280, tall ? 800 : 720, "Nakhla Football");
     if (!IsWindowReady()) return 1;
-    if (demo) MakeDirectory(argv[2]);
+    if (demo) MakeDirectory(out);
     else SetTargetFPS(60);
 
     Art art = makeArt();
     RenderTexture2D screen = LoadRenderTexture(kW, kH);
     sim::World world;
+    if (film) { world.player.pos = {38, 3}; world.ball.pos = {38.7f, 3}; }
     float lag = 0, time = 0, camX = 0, camZ = 0;
-    int frame = 0;
+    int frame = 0, layers = BALL;
 
     while (!WindowShouldClose()) {
         const float dt = demo ? 1 / 60.0f : std::min(GetFrameTime(), 0.1f);
         const int pad = findPad();
         if (IsKeyPressed(KEY_R)) world = {};
+        if (IsKeyPressed(KEY_L)) layers = layers % BALL + 1;
+        if (film) layers = std::min(int(BALL), 1 + int(time / kLayerTime));
         if (IsKeyPressed(KEY_F)) ToggleBorderlessWindowed();
-        const sim::Input in = demo ? demoInput(time) : readInput(pad);
+        const sim::Input in = film ? sim::Input{} : demo ? demoInput(time) : readInput(pad);
+        if (film && frame > 60 * 10) break;
         for (lag += dt; lag >= 1 / 120.0f; lag -= 1 / 120.0f) sim::step(world, in, 1 / 120.0f);
         time += dt;
 
@@ -279,18 +315,40 @@ int main(int argc, char** argv) {
         camZ += (Clamp(p.pos.z * 0.8f, -24, 24) - camZ) * ease;
         Camera3D cam{{camX, 11.5f, camZ + 21}, {camX, 0.5f, camZ - 4.5f}, {0, 1, 0}, 38, CAMERA_PERSPECTIVE};
 
+        if (tall) cam.fovy = 38;
+        // The stadium layers get a wide view, so the palms and lights are in the picture too.
+        if (film || layers < PLAYER) {
+            Camera3D wide = cam;
+            if (tall) { wide.position = {38, 26, 48}; wide.target = {48, 7.5f, -8}; wide.fovy = 62; }
+            else { wide.position = {20, 24, 40}; wide.target = {34, 13, -8}; wide.fovy = 48; }
+            // The film then moves in on the player, or he and the ball would be a few pixels.
+            float k = film ? Clamp((time - (PLAYER - 1) * kLayerTime) / 1.1f, 0, 1) : 0;
+            k = k * k * (3 - 2 * k);
+            cam.position = Vector3Lerp(wide.position, {p.pos.x - 3, 5, p.pos.z + 11}, k);
+            cam.target = Vector3Lerp(wide.target, {p.pos.x + 1, 1.2f, p.pos.z}, k);
+            cam.fovy = Lerp(wide.fovy, tall ? 40.0f : 32.0f, k);
+        }
+
         BeginTextureMode(screen);
         ClearBackground(kNight);
-        DrawRectangleGradientV(0, 0, kW, kH / 2, kNight, {150, 74, 96, 255});
+        const Color dusk{150, 74, 96, 255};
+        DrawRectangleGradientV(0, 0, kW, kH / 2, kNight, dusk);
+        DrawRectangle(0, kH / 2, kW, kH - kH / 2, dusk);
         BeginMode3D(cam);
-        drawStadium(art);
-        drawPlayer(world.player);
-        drawBall(world.ball);
+        drawStadium(art, layers);
+        if (layers >= PLAYER) drawPlayer(world.player);
+        if (layers >= BALL) drawBall(world.ball);
         EndMode3D();
         DrawRectangle(kW - MeasureText("NAKHLA FOOTBALL", 10) - 16, 6, MeasureText("NAKHLA FOOTBALL", 10) + 12, 18, kNavy);
         DrawText("NAKHLA FOOTBALL", kW - MeasureText("NAKHLA FOOTBALL", 10) - 10, 10, 10, kCream);
-        if (time < 7) {
-            const char* help = pad >= 0 ? "Stick: run    R1 / R2: sprint" : "Arrows or WASD: run    Shift: sprint    F: full screen";
+        if (film || layers < BALL) {
+            const int w = MeasureText(kLayerNames[layers], 10);
+            DrawRectangle(8, 6, w + 12, 18, kOrange);
+            DrawRectangleLines(7, 5, w + 14, 20, kCream);
+            DrawText(kLayerNames[layers], 14, 10, 10, kCream);
+        }
+        if (time < 7 && !record) {
+            const char* help = pad >= 0 ? tall ? "Stick: run   R1 / R2: sprint" : "Stick: run    R1 / R2: sprint" : tall ? "Arrows: run   Shift: sprint" : "Arrows or WASD: run    Shift: sprint    L: layers";
             DrawRectangle(kW / 2 - MeasureText(help, 10) / 2 - 6, kH - 24, MeasureText(help, 10) + 12, 18, kNavy);
             DrawText(help, kW / 2 - MeasureText(help, 10) / 2, kH - 20, 10, kCream);
         }
@@ -307,11 +365,11 @@ int main(int argc, char** argv) {
         if (demo && (record || frame == 20 || frame == 120 || frame == 240 || frame == 310 || frame == 530)) {
             Image shot = LoadImageFromTexture(screen.texture);
             ImageFlipVertical(&shot);
-            ImageResizeNN(&shot, kW * 4, kH * 4); // 1920x1080
-            ExportImage(shot, TextFormat("%s/shot-%04d.png", argv[2], frame));
+            if (!record) ImageResizeNN(&shot, kW * 4, kH * 4); // 1920x1080; record.sh enlarges the film frames itself
+            ExportImage(shot, TextFormat("%s/shot-%04d.png", out, frame));
             UnloadImage(shot);
         }
-        if (demo && frame > 540) break;
+        if (demo && !film && frame > 540) break;
     }
     CloseWindow();
     return 0;
